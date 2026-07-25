@@ -31,6 +31,17 @@ Parameters:
     Default: "/api/v1"
     Description: API base path without a trailing slash.
 
+  DeliveryServiceImageUri:
+    Type: String
+    Default: ""
+    Description: Full delivery-service container image URI, such as account.dkr.ecr.region.amazonaws.com/repository:tag. Leave empty to skip creating the runtime service.
+
+  DeliveryServiceDesiredCount:
+    Type: Number
+    Default: 1
+    MinValue: 0
+    MaxValue: 10
+
   RestaurantServiceBasePath:
     Type: String
     Default: "/api/restaurants"
@@ -68,6 +79,7 @@ Parameters:
     Description: One-time expression such as at(2026-07-15T18:30:00).
 
 Conditions:
+  CreateDeliveryService: !Not [!Equals [!Ref DeliveryServiceImageUri, ""]]
   CreateRestaurantService: !Not [!Equals [!Ref RestaurantServiceImageUri, ""]]
   HasRestaurantDatabaseSecret: !Not [!Equals [!Ref RestaurantDatabaseSecretArn, ""]]
   CreateRestaurantServiceWithDatabaseSecret: !And
@@ -169,6 +181,94 @@ Resources:
           Value: food-delivery-restaurant-task-sg
         - Key: Service
           Value: restaurant-service
+        - Key: Lifetime
+          Value: temporary
+
+  DeliveryLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: CreateDeliveryService
+    Properties:
+      LogGroupName: /aws/ecs/food-delivery/delivery-service-preview
+      RetentionInDays: 7
+      Tags:
+        - Key: Service
+          Value: delivery-service
+        - Key: Lifetime
+          Value: temporary
+
+  DeliveryTaskExecutionRole:
+    Type: AWS::IAM::Role
+    Condition: CreateDeliveryService
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ecs-tasks.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Tags:
+        - Key: Service
+          Value: delivery-service
+        - Key: Lifetime
+          Value: temporary
+
+  DeliveryTaskRole:
+    Type: AWS::IAM::Role
+    Condition: CreateDeliveryService
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ecs-tasks.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      Tags:
+        - Key: Service
+          Value: delivery-service
+        - Key: Lifetime
+          Value: temporary
+
+  DeliveryTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Condition: CreateDeliveryService
+    Properties:
+      Family: food-delivery-delivery-preview
+      Cpu: "512"
+      Memory: "1024"
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      ExecutionRoleArn: !GetAtt DeliveryTaskExecutionRole.Arn
+      TaskRoleArn: !GetAtt DeliveryTaskRole.Arn
+      ContainerDefinitions:
+        - Name: delivery-service
+          Image: !Ref DeliveryServiceImageUri
+          Essential: true
+          PortMappings:
+            - ContainerPort: !Ref DeliveryServiceContainerPort
+              Protocol: tcp
+          Environment:
+            - Name: PORT
+              Value: !Ref DeliveryServiceContainerPort
+            - Name: AWS_REGION
+              Value: !Ref AWS::Region
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref DeliveryLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: delivery
+      Tags:
+        - Key: Service
+          Value: delivery-service
         - Key: Lifetime
           Value: temporary
 
@@ -584,6 +684,45 @@ Resources:
       AuthorizationType: NONE
       Target: !Join ["/", ["integrations", !Ref PrivateAlbIntegration]]
 
+  DeliveryService:
+    Type: AWS::ECS::Service
+    Condition: CreateDeliveryService
+    DependsOn:
+      - PreviewClusterCapacityProviders
+      - DeliveryListenerRule
+    Properties:
+      ServiceName: delivery-service-preview
+      Cluster: !Ref PreviewCluster
+      DesiredCount: !Ref DeliveryServiceDesiredCount
+      CapacityProviderStrategy:
+        - CapacityProvider: FARGATE
+          Weight: 1
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+        MaximumPercent: 200
+        MinimumHealthyPercent: 0
+      HealthCheckGracePeriodSeconds: 60
+      LoadBalancers:
+        - ContainerName: delivery-service
+          ContainerPort: !Ref DeliveryServiceContainerPort
+          TargetGroupArn: !Ref DeliveryTargetGroup
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          SecurityGroups:
+            - !Ref DeliveryTaskSecurityGroup
+          Subnets:
+            - Fn::ImportValue: food-delivery-network-public-subnet-a-id
+            - Fn::ImportValue: food-delivery-network-public-subnet-b-id
+      TaskDefinition: !Ref DeliveryTaskDefinition
+      Tags:
+        - Key: Service
+          Value: delivery-service
+        - Key: Lifetime
+          Value: temporary
+
   RestaurantService:
     Type: AWS::ECS::Service
     Condition: CreateRestaurantService
@@ -660,6 +799,14 @@ Outputs:
 
   RestaurantTaskSecurityGroupId:
     Value: !Ref RestaurantTaskSecurityGroup
+
+  DeliveryServiceName:
+    Condition: CreateDeliveryService
+    Value: delivery-service-preview
+
+  DeliveryTaskDefinitionArn:
+    Condition: CreateDeliveryService
+    Value: !Ref DeliveryTaskDefinition
 
   SubnetIds:
     Value:
