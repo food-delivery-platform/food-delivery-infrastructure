@@ -473,6 +473,28 @@ Resources:
       AuthorizationType: NONE
       Target: !Join ["/", ["integrations", !Ref PrivateAlbIntegration]]
 
+  AddRestaurantRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId:
+        Fn::ImportValue: food-delivery-http-api-id
+      RouteKey: !Sub "POST ${RestaurantServiceBasePath}"
+      AuthorizationType: JWT
+      AuthorizerId:
+        Fn::ImportValue: food-delivery-jwt-authorizer-id
+      Target: !Join ["/", ["integrations", !Ref PrivateAlbIntegration]]
+
+  EditRestaurantRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId:
+        Fn::ImportValue: food-delivery-http-api-id
+      RouteKey: !Sub "PATCH ${RestaurantServiceBasePath}/{id}"
+      AuthorizationType: JWT
+      AuthorizerId:
+        Fn::ImportValue: food-delivery-jwt-authorizer-id
+      Target: !Join ["/", ["integrations", !Ref PrivateAlbIntegration]]
+
   RestaurantProxyRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
@@ -491,6 +513,28 @@ Resources:
       AuthorizationType: NONE
       Target: !Join ["/", ["integrations", !Ref PrivateAlbIntegration]]
 
+  AddCategoryRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId:
+        Fn::ImportValue: food-delivery-http-api-id
+      RouteKey: !Sub "POST ${RestaurantCategoryBasePath}"
+      AuthorizationType: JWT
+      AuthorizerId:
+        Fn::ImportValue: food-delivery-jwt-authorizer-id
+      Target: !Join ["/", ["integrations", !Ref PrivateAlbIntegration]]
+
+  AddCategoriesBatchRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId:
+        Fn::ImportValue: food-delivery-http-api-id
+      RouteKey: !Sub "POST ${RestaurantCategoryBasePath}/batch"
+      AuthorizationType: JWT
+      AuthorizerId:
+        Fn::ImportValue: food-delivery-jwt-authorizer-id
+      Target: !Join ["/", ["integrations", !Ref PrivateAlbIntegration]]
+
   RestaurantCategoryProxyRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
@@ -507,6 +551,28 @@ Resources:
         Fn::ImportValue: food-delivery-http-api-id
       RouteKey: !Sub "ANY ${RestaurantMenuItemBasePath}"
       AuthorizationType: NONE
+      Target: !Join ["/", ["integrations", !Ref PrivateAlbIntegration]]
+
+  AddMenuItemRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId:
+        Fn::ImportValue: food-delivery-http-api-id
+      RouteKey: !Sub "POST ${RestaurantMenuItemBasePath}"
+      AuthorizationType: JWT
+      AuthorizerId:
+        Fn::ImportValue: food-delivery-jwt-authorizer-id
+      Target: !Join ["/", ["integrations", !Ref PrivateAlbIntegration]]
+
+  EditMenuItemRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId:
+        Fn::ImportValue: food-delivery-http-api-id
+      RouteKey: !Sub "PATCH ${RestaurantMenuItemBasePath}/{id}"
+      AuthorizationType: JWT
+      AuthorizerId:
+        Fn::ImportValue: food-delivery-jwt-authorizer-id
       Target: !Join ["/", ["integrations", !Ref PrivateAlbIntegration]]
 
   RestaurantMenuItemProxyRoute:

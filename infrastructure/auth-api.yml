@@ -7,6 +7,160 @@ Parameters:
     Default: "*"
 
 Resources:
+  CognitoRegistrationFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - lambda.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Tags:
+        - Key: Project
+          Value: food-delivery
+        - Key: Lifetime
+          Value: permanent
+
+  CognitoRegistrationFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: food-delivery-cognito-registration
+      Description: Assign confirmed Cognito users to food-delivery user groups.
+      Runtime: python3.12
+      Handler: index.handler
+      Role: !GetAtt CognitoRegistrationFunctionRole.Arn
+      Timeout: 10
+      Environment:
+        Variables:
+          RESTAURANTS_GROUP: restaurants
+          COURIERS_GROUP: couriers
+      Code:
+        ZipFile: |
+          import boto3
+          import os
+
+          cognito = boto3.client("cognito-idp")
+
+          GROUP_BY_ACCOUNT_TYPE = {
+              "restaurant": os.environ["RESTAURANTS_GROUP"],
+              "restaurants": os.environ["RESTAURANTS_GROUP"],
+              "courier": os.environ["COURIERS_GROUP"],
+              "couriers": os.environ["COURIERS_GROUP"],
+          }
+
+
+          def handler(event, context):
+              attributes = event.get("request", {}).get("userAttributes", {})
+              account_type = (
+                  attributes.get("custom:account_type")
+                  or attributes.get("custom:user_type")
+                  or attributes.get("custom:role")
+                  or ""
+              ).lower()
+
+              group_name = GROUP_BY_ACCOUNT_TYPE.get(account_type)
+              if group_name:
+                  cognito.admin_add_user_to_group(
+                      UserPoolId=event["userPoolId"],
+                      Username=event["userName"],
+                      GroupName=group_name,
+                  )
+
+              return event
+      Tags:
+        - Key: Project
+          Value: food-delivery
+        - Key: Lifetime
+          Value: permanent
+
+  CognitoTokenUpdateFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - lambda.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Tags:
+        - Key: Project
+          Value: food-delivery
+        - Key: Lifetime
+          Value: permanent
+
+  CognitoTokenUpdateFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: food-delivery-cognito-token-update
+      Description: Add food-delivery group claims to Cognito tokens.
+      Runtime: python3.12
+      Handler: index.handler
+      Role: !GetAtt CognitoTokenUpdateFunctionRole.Arn
+      Timeout: 5
+      Code:
+        ZipFile: |
+          def _groups(event):
+              group_config = event.get("request", {}).get("groupConfiguration", {})
+              return group_config.get("groupsToOverride") or []
+
+
+          def _account_type(groups):
+              if "restaurants" in groups:
+                  return "restaurants"
+              if "couriers" in groups:
+                  return "couriers"
+              return ""
+
+
+          def handler(event, context):
+              groups = _groups(event)
+              claims = {
+                  "food_delivery_groups": ",".join(groups),
+                  "food_delivery_account_type": _account_type(groups),
+              }
+              group_overrides = {
+                  "groupsToOverride": groups,
+                  "iamRolesToOverride": [],
+                  "preferredRole": None,
+              }
+
+              event["response"] = event.get("response") or {}
+              version = str(event.get("version", "1"))
+
+              if version.startswith(("2", "3")):
+                  event["response"]["claimsAndScopeOverrideDetails"] = {
+                      "idTokenGeneration": {
+                          "claimsToAddOrOverride": claims,
+                      },
+                      "accessTokenGeneration": {
+                          "claimsToAddOrOverride": claims,
+                      },
+                      "groupOverrideDetails": group_overrides,
+                  }
+              else:
+                  event["response"]["claimsOverrideDetails"] = {
+                      "claimsToAddOrOverride": claims,
+                      "groupOverrideDetails": group_overrides,
+                  }
+
+              return event
+      Tags:
+        - Key: Project
+          Value: food-delivery
+        - Key: Lifetime
+          Value: permanent
+
   FoodDeliveryUserPool:
     Type: AWS::Cognito::UserPool
     Properties:
@@ -27,9 +181,68 @@ Resources:
           RequireNumbers: true
           RequireSymbols: false
           TemporaryPasswordValidityDays: 7
+      Schema:
+        - Name: account_type
+          AttributeDataType: String
+          Mutable: true
+          Required: false
+          StringAttributeConstraints:
+            MinLength: "1"
+            MaxLength: "32"
+      LambdaConfig:
+        PostConfirmation: !GetAtt CognitoRegistrationFunction.Arn
+        PreTokenGenerationConfig:
+          LambdaArn: !GetAtt CognitoTokenUpdateFunction.Arn
+          LambdaVersion: V1_0
       UserPoolTags:
         Project: food-delivery
         Lifetime: permanent
+
+  RestaurantsGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: restaurants
+      Description: Restaurant operators.
+      Precedence: 10
+      UserPoolId: !Ref FoodDeliveryUserPool
+
+  CouriersGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: couriers
+      Description: Delivery couriers.
+      Precedence: 20
+      UserPoolId: !Ref FoodDeliveryUserPool
+
+  CognitoRegistrationGroupPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: add-user-to-food-delivery-groups
+      Roles:
+        - !Ref CognitoRegistrationFunctionRole
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action:
+              - cognito-idp:AdminAddUserToGroup
+            Resource: !GetAtt FoodDeliveryUserPool.Arn
+
+  CognitoRegistrationInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref CognitoRegistrationFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt FoodDeliveryUserPool.Arn
+
+  CognitoTokenUpdateInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref CognitoTokenUpdateFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt FoodDeliveryUserPool.Arn
 
   FoodDeliveryUserPoolClient:
     Type: AWS::Cognito::UserPoolClient
@@ -54,9 +267,11 @@ Resources:
         - email
         - email_verified
         - name
+        - custom:account_type
       WriteAttributes:
         - email
         - name
+        - custom:account_type
 
   HttpApi:
     Type: AWS::ApiGatewayV2::Api

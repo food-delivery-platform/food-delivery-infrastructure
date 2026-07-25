@@ -183,6 +183,7 @@ jobs:
             --stack-name "$AUTH_API_STACK_NAME" \
             --template-file infrastructure/auth-api.yml \
             --region "$AWS_REGION" \
+            --capabilities CAPABILITY_IAM \
             --no-fail-on-empty-changeset \
             --parameter-overrides \
               CorsAllowedOrigin="${{ inputs.cors_allowed_origin }}"
