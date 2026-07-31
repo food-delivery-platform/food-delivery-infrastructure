@@ -1,4 +1,4 @@
-name: Deploy delivery and restaurant preview
+name: Deploy delivery, restaurant, and agents preview
 
 on:
   workflow_dispatch:
@@ -33,6 +33,18 @@ on:
         default: "8080"
         type: string
 
+      agents_container_port:
+        description: Port exposed by agents
+        required: true
+        default: "8000"
+        type: string
+
+      agents_desired_count:
+        description: Desired Fargate task count for agents
+        required: true
+        default: "1"
+        type: string
+
       delivery_health_check_path:
         description: ALB health-check path for delivery-service
         required: true
@@ -41,6 +53,12 @@ on:
 
       restaurant_health_check_path:
         description: ALB health-check path for restaurant-service
+        required: true
+        default: "/health"
+        type: string
+
+      agents_health_check_path:
+        description: ALB health-check path for agents
         required: true
         default: "/health"
         type: string
@@ -57,6 +75,12 @@ on:
         default: "/api/restaurants"
         type: string
 
+      agents_api_path:
+        description: Authenticated public API path for recommendations
+        required: true
+        default: "/api/agents/recommendations"
+        type: string
+
 permissions:
   contents: read
   id-token: write
@@ -67,6 +91,7 @@ concurrency:
 
 env:
   AWS_REGION: ${{ secrets.AWS_REGION }}
+  AGENTS_OPENAI_SECRET_ARN: arn:aws:secretsmanager:us-east-1:995303881297:secret:food-delivery/agents/openai-api-key-preview-6udvdQ
   NETWORK_STACK_NAME: food-delivery-network
   AUTH_API_STACK_NAME: food-delivery-auth-api
   CLEANUP_STACK_NAME: food-delivery-cleanup
@@ -96,13 +121,19 @@ jobs:
           DELIVERY_CONTAINER_PORT: ${{ inputs.delivery_container_port }}
           DELIVERY_DESIRED_COUNT: ${{ inputs.delivery_desired_count }}
           RESTAURANT_CONTAINER_PORT: ${{ inputs.restaurant_container_port }}
+          AGENTS_CONTAINER_PORT: ${{ inputs.agents_container_port }}
+          AGENTS_DESIRED_COUNT: ${{ inputs.agents_desired_count }}
           DELIVERY_HEALTH_PATH: ${{ inputs.delivery_health_check_path }}
           RESTAURANT_HEALTH_PATH: ${{ inputs.restaurant_health_check_path }}
+          AGENTS_HEALTH_PATH: ${{ inputs.agents_health_check_path }}
           DELIVERY_BASE_PATH: ${{ inputs.delivery_base_path }}
           RESTAURANT_BASE_PATH: ${{ inputs.restaurant_base_path }}
+          AGENTS_API_PATH: ${{ inputs.agents_api_path }}
           DELIVERY_SERVICE_IMAGE_URI: ${{ secrets.DELIVERY_SERVICE_IMAGE_URI }}
           RESTAURANT_SERVICE_IMAGE_URI: ${{ secrets.RESTAURANT_SERVICE_IMAGE_URI }}
+          AGENTS_SERVICE_IMAGE_URI: ${{ secrets.AGENTS_SERVICE_IMAGE_URI }}
           SECRET_ARN: ${{ secrets.SECRET_ARN }}
+          AGENTS_OPENAI_SECRET_ARN: ${{ env.AGENTS_OPENAI_SECRET_ARN }}
         run: |
           set -euo pipefail
 
@@ -116,7 +147,7 @@ jobs:
             exit 1
           fi
 
-          for port in "$DELIVERY_CONTAINER_PORT" "$RESTAURANT_CONTAINER_PORT"; do
+          for port in "$DELIVERY_CONTAINER_PORT" "$RESTAURANT_CONTAINER_PORT" "$AGENTS_CONTAINER_PORT"; do
             if ! [[ "$port" =~ ^[0-9]+$ ]] || (( port < 1 || port > 65535 )); then
               echo "::error::Container ports must be between 1 and 65535"
               exit 1
@@ -128,11 +159,18 @@ jobs:
             exit 1
           fi
 
+          if ! [[ "$AGENTS_DESIRED_COUNT" =~ ^[0-9]+$ ]] || (( AGENTS_DESIRED_COUNT > 10 )); then
+            echo "::error::agents_desired_count must be between 0 and 10"
+            exit 1
+          fi
+
           for path in \
             "$DELIVERY_HEALTH_PATH" \
             "$RESTAURANT_HEALTH_PATH" \
+            "$AGENTS_HEALTH_PATH" \
             "$DELIVERY_BASE_PATH" \
-            "$RESTAURANT_BASE_PATH"
+            "$RESTAURANT_BASE_PATH" \
+            "$AGENTS_API_PATH"
           do
             if [[ "$path" != /* ]]; then
               echo "::error::Every HTTP path must start with /"
@@ -140,12 +178,12 @@ jobs:
             fi
           done
 
-          if [[ "$DELIVERY_BASE_PATH" == */ || "$RESTAURANT_BASE_PATH" == */ ]]; then
-            echo "::error::Service base paths must not end with /"
+          if [[ "$DELIVERY_BASE_PATH" == */ || "$RESTAURANT_BASE_PATH" == */ || "$AGENTS_API_PATH" == */ ]]; then
+            echo "::error::API paths must not end with /"
             exit 1
           fi
 
-          for image_var in DELIVERY_SERVICE_IMAGE_URI RESTAURANT_SERVICE_IMAGE_URI; do
+          for image_var in DELIVERY_SERVICE_IMAGE_URI RESTAURANT_SERVICE_IMAGE_URI AGENTS_SERVICE_IMAGE_URI; do
             image_uri="${!image_var}"
 
             if [[ -z "$image_uri" ]]; then
@@ -165,6 +203,16 @@ jobs:
 
           if [[ -n "$SECRET_ARN" && "$SECRET_ARN" != arn:aws:secretsmanager:* ]]; then
             echo "::error::SECRET_ARN must be a Secrets Manager secret ARN"
+            exit 1
+          fi
+
+          if [[ -n "$AGENTS_OPENAI_SECRET_ARN" && "$AGENTS_OPENAI_SECRET_ARN" != arn:aws:secretsmanager:* ]]; then
+            echo "::error::AGENTS_OPENAI_SECRET_ARN must be a Secrets Manager secret ARN"
+            exit 1
+          fi
+
+          if [[ -n "$AGENTS_SERVICE_IMAGE_URI" && -z "$AGENTS_OPENAI_SECRET_ARN" ]]; then
+            echo "::error::AGENTS_OPENAI_SECRET_ARN is required when AGENTS_SERVICE_IMAGE_URI is set"
             exit 1
           fi
 
@@ -288,6 +336,20 @@ jobs:
             echo "Resolved restaurant-service image from latest ECR push time."
           fi
 
+      - name: Resolve agents image
+        id: agents-image
+        env:
+          AGENTS_SERVICE_IMAGE_URI: ${{ secrets.AGENTS_SERVICE_IMAGE_URI }}
+        run: |
+          set -euo pipefail
+
+          image_uri=$(scripts/resolve-ecr-image.sh "$AGENTS_SERVICE_IMAGE_URI" "agents")
+          echo "image-uri=${image_uri}" >> "$GITHUB_OUTPUT"
+
+          if [[ -n "$AGENTS_SERVICE_IMAGE_URI" && "$AGENTS_SERVICE_IMAGE_URI" != "$image_uri" ]]; then
+            echo "Resolved agents image from latest ECR push time."
+          fi
+
       - name: Deploy temporary platform and EventBridge schedule
         run: |
           set -euo pipefail
@@ -301,20 +363,27 @@ jobs:
             --parameter-overrides \
               DeliveryServiceContainerPort="${{ inputs.delivery_container_port }}" \
               RestaurantServiceContainerPort="${{ inputs.restaurant_container_port }}" \
+              AgentsServiceContainerPort="${{ inputs.agents_container_port }}" \
               DeliveryServiceHealthCheckPath="${{ inputs.delivery_health_check_path }}" \
               RestaurantServiceHealthCheckPath="${{ inputs.restaurant_health_check_path }}" \
+              AgentsServiceHealthCheckPath="${{ inputs.agents_health_check_path }}" \
               DeliveryServiceBasePath="${{ inputs.delivery_base_path }}" \
               RestaurantServiceBasePath="${{ inputs.restaurant_base_path }}" \
+              AgentsApiPath="${{ inputs.agents_api_path }}" \
               DeliveryServiceImageUri="${{ steps.delivery-image.outputs.image-uri }}" \
               DeliveryServiceDesiredCount="${{ inputs.delivery_desired_count }}" \
               RestaurantServiceImageUri="${{ steps.restaurant-image.outputs.image-uri }}" \
               RestaurantDatabaseSecretArn="${{ secrets.SECRET_ARN }}" \
+              AgentsServiceImageUri="${{ steps.agents-image.outputs.image-uri }}" \
+              AgentsServiceDesiredCount="${{ inputs.agents_desired_count }}" \
+              AgentsOpenAiSecretArn="$AGENTS_OPENAI_SECRET_ARN" \
               CleanupScheduleExpression="${{ steps.lifetime.outputs.schedule-expression }}"
 
       - name: Show deployment summary
         env:
           DELIVERY_SERVICE_IMAGE_URI: ${{ steps.delivery-image.outputs.image-uri }}
           RESTAURANT_SERVICE_IMAGE_URI: ${{ steps.restaurant-image.outputs.image-uri }}
+          AGENTS_SERVICE_IMAGE_URI: ${{ steps.agents-image.outputs.image-uri }}
         run: |
           set -euo pipefail
 
@@ -330,6 +399,7 @@ jobs:
             echo "- API endpoint: ${API_ENDPOINT}"
             echo "- Delivery API URL: ${API_ENDPOINT}${{ inputs.delivery_base_path }}"
             echo "- Restaurant API URL: ${API_ENDPOINT}${{ inputs.restaurant_base_path }}"
+            echo "- Agents recommendations URL: ${API_ENDPOINT}${{ inputs.agents_api_path }}"
             if [[ -n "$DELIVERY_SERVICE_IMAGE_URI" ]]; then
               echo "- Delivery ECS service: enabled"
             else
@@ -340,8 +410,14 @@ jobs:
             else
               echo "- Restaurant ECS service: skipped (missing RESTAURANT_SERVICE_IMAGE_URI secret)"
             fi
+            if [[ -n "$AGENTS_SERVICE_IMAGE_URI" ]]; then
+              echo "- Agents ECS service: enabled"
+            else
+              echo "- Agents ECS service: skipped (missing AGENTS_SERVICE_IMAGE_URI secret)"
+            fi
             echo "- Resolved delivery image: ${DELIVERY_SERVICE_IMAGE_URI:-not set}"
             echo "- Resolved restaurant image: ${RESTAURANT_SERVICE_IMAGE_URI:-not set}"
+            echo "- Resolved agents image: ${AGENTS_SERVICE_IMAGE_URI:-not set}"
             echo "- Lifetime: ${{ inputs.lifetime_minutes }} minutes"
             echo "- Scheduled AWS cleanup: ${{ steps.lifetime.outputs.delete-at }}"
             echo

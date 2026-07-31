@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: "2010-09-09"
 
 Description: >-
   Temporary ECS cluster, internal ALB, API Gateway routes and integration,
-  delivery-service and restaurant-service target groups, security groups,
+  delivery-service, restaurant-service, and agents target groups, security groups,
   and a one-time EventBridge Scheduler cleanup schedule.
 
 Parameters:
@@ -74,6 +74,73 @@ Parameters:
     NoEcho: true
     Description: ARN of the Secrets Manager secret containing RESTAURANT_DB_URL for restaurant-service.
 
+  AgentsServiceContainerPort:
+    Type: Number
+    Default: 8000
+    MinValue: 1
+    MaxValue: 65535
+
+  AgentsServiceHealthCheckPath:
+    Type: String
+    Default: "/health"
+
+  AgentsApiPath:
+    Type: String
+    Default: "/api/agents/recommendations"
+    Description: Public API Gateway path for the agents recommendation endpoint.
+
+  AgentsServicePath:
+    Type: String
+    Default: "/recommendations"
+    Description: Internal path exposed by the agents container.
+
+  AgentsServiceImageUri:
+    Type: String
+    Default: ""
+    Description: Full agents container image URI. Leave empty to skip creating the runtime service.
+
+  AgentsServiceDesiredCount:
+    Type: Number
+    Default: 1
+    MinValue: 0
+    MaxValue: 10
+
+  AgentsOpenAiSecretArn:
+    Type: String
+    Default: "arn:aws:secretsmanager:us-east-1:995303881297:secret:food-delivery/agents/openai-api-key-preview-6udvdQ"
+    Description: ARN of the Secrets Manager JSON secret containing OPENAI_API_KEY for agents.
+
+  AgentsOpenAiBaseUrl:
+    Type: String
+    Default: "https://bedrock-mantle.us-east-1.api.aws/v1"
+
+  AgentsOpenAiModel:
+    Type: String
+    Default: "openai.gpt-oss-20b"
+
+  AgentsOpenAiTimeoutSeconds:
+    Type: Number
+    Default: 30
+    MinValue: 1
+
+  AgentsOpenAiMaxRetries:
+    Type: Number
+    Default: 0
+    MinValue: 0
+
+  AgentsOpenAiMaxCompletionTokens:
+    Type: Number
+    Default: 800
+    MinValue: 1
+
+  AgentsOpenAiReasoningEffort:
+    Type: String
+    Default: low
+    AllowedValues:
+      - low
+      - medium
+      - high
+
   CleanupScheduleExpression:
     Type: String
     Description: One-time expression such as at(2026-07-15T18:30:00).
@@ -85,6 +152,7 @@ Conditions:
   CreateRestaurantServiceWithDatabaseSecret: !And
     - !Condition CreateRestaurantService
     - !Condition HasRestaurantDatabaseSecret
+  CreateAgentsService: !Not [!Equals [!Ref AgentsServiceImageUri, ""]]
 
 Resources:
   PreviewCluster:
@@ -183,6 +251,40 @@ Resources:
           Value: restaurant-service
         - Key: Lifetime
           Value: temporary
+
+  AgentsTaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Internal ALB access to agents
+      VpcId:
+        Fn::ImportValue: food-delivery-network-vpc-id
+      SecurityGroupIngress:
+        - Description: ALB to agents
+          IpProtocol: tcp
+          FromPort: !Ref AgentsServiceContainerPort
+          ToPort: !Ref AgentsServiceContainerPort
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+      SecurityGroupEgress:
+        - Description: Outbound application traffic
+          IpProtocol: "-1"
+          CidrIp: "0.0.0.0/0"
+      Tags:
+        - Key: Name
+          Value: food-delivery-agents-task-sg
+        - Key: Service
+          Value: agents
+        - Key: Lifetime
+          Value: temporary
+
+  AgentsToAlbIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: Agents calls to restaurant routes on the internal ALB
+      GroupId: !Ref AlbSecurityGroup
+      IpProtocol: tcp
+      FromPort: 80
+      ToPort: 80
+      SourceSecurityGroupId: !Ref AgentsTaskSecurityGroup
 
   DeliveryLogGroup:
     Type: AWS::Logs::LogGroup
@@ -380,6 +482,130 @@ Resources:
         - Key: Lifetime
           Value: temporary
 
+  AgentsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: CreateAgentsService
+    Properties:
+      LogGroupName: /aws/ecs/food-delivery/agents-preview
+      RetentionInDays: 7
+      Tags:
+        - Key: Service
+          Value: agents
+        - Key: Lifetime
+          Value: temporary
+
+  AgentsTaskExecutionRole:
+    Type: AWS::IAM::Role
+    Condition: CreateAgentsService
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ecs-tasks.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Tags:
+        - Key: Service
+          Value: agents
+        - Key: Lifetime
+          Value: temporary
+
+  AgentsOpenAiSecretReadPolicy:
+    Type: AWS::IAM::Policy
+    Condition: CreateAgentsService
+    Properties:
+      PolicyName: ReadAgentsOpenAiSecret
+      Roles:
+        - !Ref AgentsTaskExecutionRole
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action:
+              - secretsmanager:GetSecretValue
+            Resource: !Ref AgentsOpenAiSecretArn
+
+  AgentsTaskRole:
+    Type: AWS::IAM::Role
+    Condition: CreateAgentsService
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ecs-tasks.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      Tags:
+        - Key: Service
+          Value: agents
+        - Key: Lifetime
+          Value: temporary
+
+  AgentsTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Condition: CreateAgentsService
+    DependsOn:
+      - AgentsOpenAiSecretReadPolicy
+    Properties:
+      Family: food-delivery-agents-preview
+      Cpu: "512"
+      Memory: "1024"
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      ExecutionRoleArn: !GetAtt AgentsTaskExecutionRole.Arn
+      TaskRoleArn: !GetAtt AgentsTaskRole.Arn
+      ContainerDefinitions:
+        - Name: agents
+          Image: !Ref AgentsServiceImageUri
+          Essential: true
+          PortMappings:
+            - ContainerPort: !Ref AgentsServiceContainerPort
+              Protocol: tcp
+          Environment:
+            - Name: LOG_LEVEL
+              Value: INFO
+            - Name: MENU_SERVICE_URL
+              Value: !Sub "http://${InternalLoadBalancer.DNSName}"
+            - Name: MENU_SERVICE_TIMEOUT_SECONDS
+              Value: "30"
+            - Name: RECOMMENDATION_MAX_ITEMS
+              Value: "3"
+            - Name: OPENAI_REASONING_EFFORT
+              Value: !Ref AgentsOpenAiReasoningEffort
+            - Name: OPENAI_BASE_URL
+              Value: !Ref AgentsOpenAiBaseUrl
+            - Name: OPENAI_MODEL
+              Value: !Ref AgentsOpenAiModel
+            - Name: OPENAI_TIMEOUT_SECONDS
+              Value: !Ref AgentsOpenAiTimeoutSeconds
+            - Name: OPENAI_MAX_RETRIES
+              Value: !Ref AgentsOpenAiMaxRetries
+            - Name: OPENAI_MAX_COMPLETION_TOKENS
+              Value: !Ref AgentsOpenAiMaxCompletionTokens
+          Secrets:
+            - Name: OPENAI_API_KEY
+              ValueFrom: !Sub "${AgentsOpenAiSecretArn}:OPENAI_API_KEY::"
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref AgentsLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: agents
+      Tags:
+        - Key: Service
+          Value: agents
+        - Key: Lifetime
+          Value: temporary
+
   InternalLoadBalancer:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
     Properties:
@@ -456,6 +682,34 @@ Resources:
         - Key: Lifetime
           Value: temporary
 
+  AgentsTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: food-delivery-agents-preview
+      VpcId:
+        Fn::ImportValue: food-delivery-network-vpc-id
+      Protocol: HTTP
+      Port: !Ref AgentsServiceContainerPort
+      TargetType: ip
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTP
+      HealthCheckPort: traffic-port
+      HealthCheckPath: !Ref AgentsServiceHealthCheckPath
+      HealthCheckIntervalSeconds: 15
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher:
+        HttpCode: "200-399"
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: "15"
+      Tags:
+        - Key: Service
+          Value: agents
+        - Key: Lifetime
+          Value: temporary
+
   HttpListener:
     Type: AWS::ElasticLoadBalancingV2::Listener
     Properties:
@@ -529,6 +783,20 @@ Resources:
         - Type: forward
           TargetGroupArn: !Ref RestaurantTargetGroup
 
+  AgentsListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref HttpListener
+      Priority: 30
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - !Ref AgentsServicePath
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref AgentsTargetGroup
+
   PrivateAlbIntegration:
     Type: AWS::ApiGatewayV2::Integration
     Properties:
@@ -544,6 +812,23 @@ Resources:
       PayloadFormatVersion: "1.0"
       RequestParameters:
         "overwrite:path": "$request.path"
+        "overwrite:header.x-request-id": "$context.requestId"
+
+  AgentsAlbIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId:
+        Fn::ImportValue: food-delivery-http-api-id
+      Description: Authenticated agents recommendation route to the internal ALB
+      IntegrationType: HTTP_PROXY
+      IntegrationMethod: POST
+      ConnectionType: VPC_LINK
+      ConnectionId:
+        Fn::ImportValue: food-delivery-vpc-link-id
+      IntegrationUri: !Ref HttpListener
+      PayloadFormatVersion: "1.0"
+      RequestParameters:
+        "overwrite:path": !Ref AgentsServicePath
         "overwrite:header.x-request-id": "$context.requestId"
 
   DeliveryBaseRoute:
@@ -684,6 +969,17 @@ Resources:
       AuthorizationType: NONE
       Target: !Join ["/", ["integrations", !Ref PrivateAlbIntegration]]
 
+  AgentsRecommendationRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId:
+        Fn::ImportValue: food-delivery-http-api-id
+      RouteKey: !Sub "POST ${AgentsApiPath}"
+      AuthorizationType: JWT
+      AuthorizerId:
+        Fn::ImportValue: food-delivery-jwt-authorizer-id
+      Target: !Join ["/", ["integrations", !Ref AgentsAlbIntegration]]
+
   DeliveryService:
     Type: AWS::ECS::Service
     Condition: CreateDeliveryService
@@ -764,6 +1060,45 @@ Resources:
         - Key: Lifetime
           Value: temporary
 
+  AgentsService:
+    Type: AWS::ECS::Service
+    Condition: CreateAgentsService
+    DependsOn:
+      - PreviewClusterCapacityProviders
+      - AgentsListenerRule
+    Properties:
+      ServiceName: agents-preview
+      Cluster: !Ref PreviewCluster
+      DesiredCount: !Ref AgentsServiceDesiredCount
+      CapacityProviderStrategy:
+        - CapacityProvider: FARGATE
+          Weight: 1
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+        MaximumPercent: 200
+        MinimumHealthyPercent: 0
+      HealthCheckGracePeriodSeconds: 60
+      LoadBalancers:
+        - ContainerName: agents
+          ContainerPort: !Ref AgentsServiceContainerPort
+          TargetGroupArn: !Ref AgentsTargetGroup
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          SecurityGroups:
+            - !Ref AgentsTaskSecurityGroup
+          Subnets:
+            - Fn::ImportValue: food-delivery-network-public-subnet-a-id
+            - Fn::ImportValue: food-delivery-network-public-subnet-b-id
+      TaskDefinition: !Ref AgentsTaskDefinition
+      Tags:
+        - Key: Service
+          Value: agents
+        - Key: Lifetime
+          Value: temporary
+
   PreviewCleanupSchedule:
     Type: AWS::Scheduler::Schedule
     Properties:
@@ -794,11 +1129,17 @@ Outputs:
   RestaurantTargetGroupArn:
     Value: !Ref RestaurantTargetGroup
 
+  AgentsTargetGroupArn:
+    Value: !Ref AgentsTargetGroup
+
   DeliveryTaskSecurityGroupId:
     Value: !Ref DeliveryTaskSecurityGroup
 
   RestaurantTaskSecurityGroupId:
     Value: !Ref RestaurantTaskSecurityGroup
+
+  AgentsTaskSecurityGroupId:
+    Value: !Ref AgentsTaskSecurityGroup
 
   DeliveryServiceName:
     Condition: CreateDeliveryService
@@ -826,6 +1167,17 @@ Outputs:
   RestaurantTaskDefinitionArn:
     Condition: CreateRestaurantService
     Value: !Ref RestaurantTaskDefinition
+
+  AgentsServiceName:
+    Condition: CreateAgentsService
+    Value: agents-preview
+
+  AgentsTaskDefinitionArn:
+    Condition: CreateAgentsService
+    Value: !Ref AgentsTaskDefinition
+
+  AgentsRecommendationPath:
+    Value: !Ref AgentsApiPath
 
   ApiEndpoint:
     Value:
