@@ -29,7 +29,7 @@ appear as EC2 container instances in the ECS cluster. If the GitHub secrets
 `DELIVERY_SERVICE_IMAGE_URI` and/or `RESTAURANT_SERVICE_IMAGE_URI` are set to
 full ECR image URIs, the platform also creates the matching task definition, ECS
 Service, CloudWatch log group, task execution role, task role, and Fargate task.
-The same behavior applies to agents when the GitHub Actions variable
+The same behavior applies to agents when the GitHub Actions secret
 `AGENTS_SERVICE_IMAGE_URI` is configured.
 
 Deleting `food-delivery-preview-platform` removes:
@@ -159,7 +159,7 @@ separate runtime stack:
 ## Agents image and OpenAI configuration
 
 The agents repository publishes its Fargate image to ECR. Set the GitHub Actions
-variable
+secret
 `AGENTS_SERVICE_IMAGE_URI` to its repository URI:
 
 ```text

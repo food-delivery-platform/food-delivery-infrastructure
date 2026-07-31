@@ -131,7 +131,7 @@ jobs:
           AGENTS_API_PATH: ${{ inputs.agents_api_path }}
           DELIVERY_SERVICE_IMAGE_URI: ${{ secrets.DELIVERY_SERVICE_IMAGE_URI }}
           RESTAURANT_SERVICE_IMAGE_URI: ${{ secrets.RESTAURANT_SERVICE_IMAGE_URI }}
-          AGENTS_SERVICE_IMAGE_URI: ${{ vars.AGENTS_SERVICE_IMAGE_URI }}
+          AGENTS_SERVICE_IMAGE_URI: ${{ secrets.AGENTS_SERVICE_IMAGE_URI }}
           SECRET_ARN: ${{ secrets.SECRET_ARN }}
           AGENTS_OPENAI_SECRET_ARN: ${{ env.AGENTS_OPENAI_SECRET_ARN }}
         run: |
@@ -339,7 +339,7 @@ jobs:
       - name: Resolve agents image
         id: agents-image
         env:
-          AGENTS_SERVICE_IMAGE_URI: ${{ vars.AGENTS_SERVICE_IMAGE_URI }}
+          AGENTS_SERVICE_IMAGE_URI: ${{ secrets.AGENTS_SERVICE_IMAGE_URI }}
         run: |
           set -euo pipefail
 
@@ -413,7 +413,7 @@ jobs:
             if [[ -n "$AGENTS_SERVICE_IMAGE_URI" ]]; then
               echo "- Agents ECS service: enabled"
             else
-              echo "- Agents ECS service: skipped (missing AGENTS_SERVICE_IMAGE_URI variable)"
+              echo "- Agents ECS service: skipped (missing AGENTS_SERVICE_IMAGE_URI secret)"
             fi
             echo "- Resolved delivery image: ${DELIVERY_SERVICE_IMAGE_URI:-not set}"
             echo "- Resolved restaurant image: ${RESTAURANT_SERVICE_IMAGE_URI:-not set}"
