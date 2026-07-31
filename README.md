@@ -1,6 +1,8 @@
-# restaurant-service + delivery-service infrastructure
+# Food-delivery service infrastructure
 
-This version contains only restaurant-service and delivery-service.
+This repository deploys preview infrastructure for delivery-service,
+restaurant-service, and the agents recommendation backend. It also contains
+permanent order-service payment infrastructure.
 
 Temporary service runtime stacks:
 
@@ -27,6 +29,8 @@ appear as EC2 container instances in the ECS cluster. If the GitHub secrets
 `DELIVERY_SERVICE_IMAGE_URI` and/or `RESTAURANT_SERVICE_IMAGE_URI` are set to
 full ECR image URIs, the platform also creates the matching task definition, ECS
 Service, CloudWatch log group, task execution role, task role, and Fargate task.
+The same behavior applies to agents when the GitHub Actions variables
+`AGENTS_SERVICE_IMAGE_URI` and `AGENTS_OPENAI_SECRET_ARN` are configured.
 
 Deleting `food-delivery-preview-platform` removes:
 
@@ -40,6 +44,8 @@ Deleting `food-delivery-preview-platform` removes:
   task role, and log group
 - optional restaurant-service ECS Service, task definition, task execution role,
   task role, and log group
+- optional agents ECS Service, task definition, task execution role, task role,
+  log group, and OpenAI secret read policy
 - the one-time EventBridge Scheduler schedule
 
 The cleanup does not remove:
@@ -149,3 +155,53 @@ separate runtime stack:
 - `SubnetIds`
 - `AssignPublicIp` (`ENABLED`, because the exported subnets are public)
 - `DefaultCapacityProvider` (`FARGATE`)
+
+## Agents image and OpenAI configuration
+
+The agents repository publishes its Fargate image to ECR. Set the GitHub Actions
+variable
+`AGENTS_SERVICE_IMAGE_URI` to its repository URI:
+
+```text
+995303881297.dkr.ecr.us-east-1.amazonaws.com/agents
+```
+
+As with the other services, an untagged URI or `:latest` is resolved to the
+newest immutable image digest before deployment.
+
+Create a Secrets Manager JSON secret containing only the API key:
+
+```json
+{
+  "OPENAI_API_KEY": "..."
+}
+```
+
+Set the GitHub Actions variable `AGENTS_OPENAI_SECRET_ARN` to that secret's ARN.
+The ARN and ECR URI are identifiers, not credentials, so they do not need to be
+GitHub secrets. ECS injects only the API key from Secrets Manager.
+
+The remaining OpenAI configuration is versioned in
+`infrastructure/preview-platform.yml` with these defaults:
+
+```text
+OPENAI_BASE_URL=https://bedrock-mantle.us-east-1.api.aws/v1
+OPENAI_MODEL=openai.gpt-oss-20b
+OPENAI_TIMEOUT_SECONDS=30
+OPENAI_MAX_RETRIES=0
+OPENAI_MAX_COMPLETION_TOKENS=800
+OPENAI_REASONING_EFFORT=low
+```
+
+Override the corresponding `AgentsOpenAi*` CloudFormation parameters when a
+different runtime configuration is needed. The agents task calls
+restaurant-service through the internal ALB.
+
+The authenticated recommendation endpoint is exposed through API Gateway at:
+
+```text
+POST /api/agents/recommendations
+```
+
+The gateway rewrites that public path to the backend's internal
+`POST /recommendations` route. The ALB health check uses `GET /health`.
