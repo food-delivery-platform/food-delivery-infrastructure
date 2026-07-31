@@ -107,7 +107,7 @@ Parameters:
 
   AgentsOpenAiSecretArn:
     Type: String
-    Default: ""
+    Default: "arn:aws:secretsmanager:us-east-1:995303881297:secret:food-delivery/agents/openai-api-key-preview-6udvdQ"
     Description: ARN of the Secrets Manager JSON secret containing OPENAI_API_KEY for agents.
 
   AgentsOpenAiBaseUrl:

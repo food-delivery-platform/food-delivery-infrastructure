@@ -91,6 +91,7 @@ concurrency:
 
 env:
   AWS_REGION: ${{ secrets.AWS_REGION }}
+  AGENTS_OPENAI_SECRET_ARN: arn:aws:secretsmanager:us-east-1:995303881297:secret:food-delivery/agents/openai-api-key-preview-6udvdQ
   NETWORK_STACK_NAME: food-delivery-network
   AUTH_API_STACK_NAME: food-delivery-auth-api
   CLEANUP_STACK_NAME: food-delivery-cleanup
@@ -132,7 +133,7 @@ jobs:
           RESTAURANT_SERVICE_IMAGE_URI: ${{ secrets.RESTAURANT_SERVICE_IMAGE_URI }}
           AGENTS_SERVICE_IMAGE_URI: ${{ vars.AGENTS_SERVICE_IMAGE_URI }}
           SECRET_ARN: ${{ secrets.SECRET_ARN }}
-          AGENTS_OPENAI_SECRET_ARN: ${{ vars.AGENTS_OPENAI_SECRET_ARN }}
+          AGENTS_OPENAI_SECRET_ARN: ${{ env.AGENTS_OPENAI_SECRET_ARN }}
         run: |
           set -euo pipefail
 
@@ -375,7 +376,7 @@ jobs:
               RestaurantDatabaseSecretArn="${{ secrets.SECRET_ARN }}" \
               AgentsServiceImageUri="${{ steps.agents-image.outputs.image-uri }}" \
               AgentsServiceDesiredCount="${{ inputs.agents_desired_count }}" \
-              AgentsOpenAiSecretArn="${{ vars.AGENTS_OPENAI_SECRET_ARN }}" \
+              AgentsOpenAiSecretArn="$AGENTS_OPENAI_SECRET_ARN" \
               CleanupScheduleExpression="${{ steps.lifetime.outputs.schedule-expression }}"
 
       - name: Show deployment summary

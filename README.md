@@ -29,8 +29,8 @@ appear as EC2 container instances in the ECS cluster. If the GitHub secrets
 `DELIVERY_SERVICE_IMAGE_URI` and/or `RESTAURANT_SERVICE_IMAGE_URI` are set to
 full ECR image URIs, the platform also creates the matching task definition, ECS
 Service, CloudWatch log group, task execution role, task role, and Fargate task.
-The same behavior applies to agents when the GitHub Actions variables
-`AGENTS_SERVICE_IMAGE_URI` and `AGENTS_OPENAI_SECRET_ARN` are configured.
+The same behavior applies to agents when the GitHub Actions variable
+`AGENTS_SERVICE_IMAGE_URI` is configured.
 
 Deleting `food-delivery-preview-platform` removes:
 
@@ -177,9 +177,14 @@ Create a Secrets Manager JSON secret containing only the API key:
 }
 ```
 
-Set the GitHub Actions variable `AGENTS_OPENAI_SECRET_ARN` to that secret's ARN.
-The ARN and ECR URI are identifiers, not credentials, so they do not need to be
-GitHub secrets. ECS injects only the API key from Secrets Manager.
+The deployment uses this versioned secret ARN:
+
+```text
+arn:aws:secretsmanager:us-east-1:995303881297:secret:food-delivery/agents/openai-api-key-preview-6udvdQ
+```
+
+The ARN and ECR URI are identifiers, not credentials. ECS injects only the API
+key from Secrets Manager.
 
 The remaining OpenAI configuration is versioned in
 `infrastructure/preview-platform.yml` with these defaults:
